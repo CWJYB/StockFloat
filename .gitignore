@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 测试与构建
+.pytest_cache/
+build/
+dist/
+*.spec
+
+# 运行期数据（实际写入 %LOCALAPPDATA%\StockFloat）
+logs/
+data/cache/
+*.db
+*.log
+
+# 编辑器
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
