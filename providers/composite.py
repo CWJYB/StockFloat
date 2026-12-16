@@ -26,12 +26,17 @@ from providers.base import MarketDataProvider, ProviderError
 from providers.eastmoney import NOTES as EASTMONEY_NOTES
 from providers.eastmoney import EastmoneyProvider
 from providers.moomoo import MoomooClient, parse_snapshot_quote, to_moomoo_code
-from providers.quote_provider import is_hk_code, normalize_code
+from providers.quote_provider import (
+    GLOBAL_INDEX_SECIDS,
+    is_hk_code,
+    normalize_code,
+)
 from providers.sina import NOTES as SINA_NOTES
 from providers.sina import SinaProvider
 from providers.tdx import TdxQuoteService
 from providers.tencent import NOTES as TENCENT_NOTES
 from providers.tencent import TencentProvider
+from providers.yahoo import YahooIndexClient
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -84,6 +89,13 @@ class CompositeProvider(MarketDataProvider):
             )
 
         self._names: Dict[str, str] = {}
+        # 环球指数迷你走势：Yahoo 分钟数据，境外服务默认跟随系统代理
+        self.yahoo = YahooIndexClient(
+            timeout=timeout,
+            use_system_proxy=bool(
+                (provider_cfg.get("yahoo") or {}).get("use_system_proxy", True)
+            ),
+        )
         self._primary_down_until = 0.0
         self._last_active = self.primary.name
 
@@ -218,21 +230,25 @@ class CompositeProvider(MarketDataProvider):
         raise last_error or ProviderError("港股报价暂不可用")
 
     def get_index_quotes(self) -> List[Quote]:
+        quotes: List[Quote] = []
         if self.tdx is not None:
             try:
                 quotes = self.tdx.fetch_indices()
             except ProviderError as exc:
                 logger.warning("大盘指数：通达信失败（%s）", exc)
-            else:
-                if quotes:
-                    self._remember_names(quotes)
-                    return quotes
-        quotes = self._call(
-            "大盘指数",
-            self.primary.get_index_quotes,
-            self.fallback.get_index_quotes,
-            self.third.get_index_quotes,
-        )
+        if not quotes:
+            quotes = self._call(
+                "大盘指数",
+                self.primary.get_index_quotes,
+                self.fallback.get_index_quotes,
+                self.third.get_index_quotes,
+            )
+        # 环球指数（日经225 / 韩国综合）只有新浪公开源稳定可用：
+        # moomoo 的 JP/KR/GI 权限为 NONE，东方财富全球指数接口当前被拒绝
+        try:
+            quotes = list(quotes) + self.third.get_global_indices()
+        except ProviderError as exc:
+            logger.warning("环球指数：新浪失败（%s）", exc)
         self._remember_names(quotes)
         return quotes
 
@@ -276,24 +292,43 @@ class CompositeProvider(MarketDataProvider):
         )
 
     def get_index_intraday(self, secids: List[str]) -> Dict[str, IntradaySeries]:
-        if self.tdx is not None:
-            result: Dict[str, IntradaySeries] = {}
-            try:
-                for secid in secids:
-                    symbol = str(secid).split(".")[-1]
-                    name = self._names.get(symbol) or ""
+        result: Dict[str, IntradaySeries] = {}
+        a_secids = [secid for secid in secids if str(secid) not in GLOBAL_INDEX_SECIDS]
+        g_secids = [secid for secid in secids if str(secid) in GLOBAL_INDEX_SECIDS]
+
+        if self.tdx is not None and a_secids:
+            for secid in a_secids:
+                symbol = str(secid).split(".")[-1]
+                name = self._names.get(symbol) or ""
+                try:
                     result[secid] = self.tdx.fetch_minute(symbol, name)
+                except ProviderError:
+                    continue
+        missing = [secid for secid in a_secids if secid not in result]
+        if missing:
+            try:
+                result.update(
+                    self._call(
+                        "指数分时",
+                        lambda: self.primary.get_index_intraday(missing),
+                        lambda: self.fallback.get_index_intraday(missing),
+                        lambda: self.third.get_index_intraday(missing),
+                    )
+                )
             except ProviderError as exc:
-                logger.warning("指数分时：通达信失败（%s）", exc)
-            else:
-                if result:
-                    return result
-        return self._call(
-            "指数分时",
-            lambda: self.primary.get_index_intraday(secids),
-            lambda: self.fallback.get_index_intraday(secids),
-            lambda: self.third.get_index_intraday(secids),
-        )
+                logger.warning("指数分时：备用源失败（%s）", exc)
+
+        # 环球指数只有 Yahoo 提供分钟走势；失败时仅缺少迷你图，不影响报价
+        for secid in g_secids:
+            symbol = str(secid).split(".")[-1]
+            try:
+                result[secid] = self.yahoo.get_intraday(symbol)
+            except ProviderError as exc:
+                logger.warning("环球指数分时：Yahoo 失败（%s）", exc)
+
+        if not result:
+            raise ProviderError("指数分时暂不可用")
+        return result
 
     # ------------------------------------------------------------------ 日/周 K 线
     def get_kline(self, code: str, period: str = "day", count: int = 120) -> KLineSeries:
@@ -555,3 +590,7 @@ class CompositeProvider(MarketDataProvider):
                 self.tdx.close()
             except Exception:  # pragma: no cover - 防御性
                 pass
+        try:
+            self.yahoo.close()
+        except Exception:  # pragma: no cover - 防御性
+            pass

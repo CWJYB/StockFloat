@@ -21,7 +21,7 @@ from data.models import (
     SectorFlow,
 )
 from providers.base import MarketDataProvider, ProviderError
-from providers.quote_provider import INDEX_SECIDS, is_hk_code, normalize_code
+from providers.quote_provider import ALL_INDEX_SECIDS, is_hk_code, normalize_code
 from services.amount_tracker import AmountTracker
 from services.trading_calendar import (
     SessionPhase,
@@ -123,20 +123,43 @@ class MarketService(QObject):
 
     def request_index_trends(self) -> bool:
         def fetch() -> Dict[str, IntradaySeries]:
-            return self.provider.get_index_intraday(INDEX_SECIDS)
+            return self.provider.get_index_intraday(ALL_INDEX_SECIDS)
 
         def on_ok(result: Any) -> None:
-            mapping = result or {}
+            mapping = {
+                secid: series
+                for secid, series in (result or {}).items()
+                if isinstance(series, IntradaySeries)
+            }
+            merged: Dict[str, IntradaySeries] = {}
             payload: Dict[str, Any] = {}
             for secid, series in mapping.items():
-                if not isinstance(series, IntradaySeries):
-                    continue
                 self._decorate_series(series)
+                merged[secid] = series
                 payload[secid] = series.to_dict()
                 self.cache.put(f"index_trend:{secid}", series.to_dict())
-            if payload:
+
+            # 某个指数（尤其是走 Yahoo 的环球指数）本轮失败时，沿用当天上一次的走势，
+            # 避免迷你图突然消失；跨天的旧数据不再沿用，防止显示过时曲线。
+            cached, _age = self._read_cache("index_trends")
+            if isinstance(cached, dict):
+                today = datetime.now().date()
+                for secid, item in cached.items():
+                    if secid in merged:
+                        continue
+                    try:
+                        series = IntradaySeries.from_dict(item)
+                    except (TypeError, ValueError):
+                        continue
+                    if series.updated_at is None or series.updated_at.date() != today:
+                        continue
+                    series.data_status = DataStatus.STALE
+                    merged[secid] = series
+                    payload[secid] = series.to_dict()
+
+            if merged:
                 self.cache.put("index_trends", payload)
-                self.index_trends.emit(mapping)
+                self.index_trends.emit(merged)
 
         def on_err(_message: str) -> None:
             payload, age = self._read_cache("index_trends")
@@ -607,6 +630,19 @@ class MarketService(QObject):
             return
         if quote.last_price is None:
             quote.data_status = DataStatus.UNAVAILABLE
+            return
+        if quote.exchange in ("JP", "KR"):
+            # 环球指数交易时段与 A 股不同，按数据时间差判断，避免午休/收盘被误标
+            if quote.timestamp is None:
+                quote.data_status = DataStatus.UNAVAILABLE
+            else:
+                age = (datetime.now() - quote.timestamp).total_seconds()
+                if age <= 180:
+                    quote.data_status = DataStatus.LIVE
+                elif age <= 900:
+                    quote.data_status = DataStatus.DELAYED
+                else:
+                    quote.data_status = DataStatus.AFTER_CLOSE
             return
         phase = (
             self.calendar.hk_phase()

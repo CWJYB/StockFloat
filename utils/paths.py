@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "StockFloat"
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.12.4"
 
 
 def is_frozen() -> bool:

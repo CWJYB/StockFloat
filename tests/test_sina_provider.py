@@ -9,6 +9,7 @@ from data.models import DataStatus
 from providers.base import ProviderError
 from providers.sina import (
     index_symbol,
+    parse_global_indices,
     parse_sina_limit_counts,
     parse_sina_minute,
     parse_sina_money_flow,
@@ -195,3 +196,35 @@ def test_parse_sina_hong_kong_quote():
     assert quote.volume == 12003210.0
     assert quote.amount == 4643998495.58
     assert quote.timestamp == datetime(2026, 10, 27, 15, 20, 54)
+
+
+def test_parse_global_indices():
+    raw = (
+        'var hq_str_b_NKY="日经225指数,58229.5900,31.60,0.05,2:12 AM,14:12:00,'
+        '2026-12-16,11:37:00,57486.6700,58197.9900,58229.5900,56803.6300,0";\n'
+        'var hq_str_b_KOSPI="韩国KOSPI指数,5047.0400,37.00,0.74,2:27 AM,14:27:00,'
+        '2026-12-16,11:37:00,4883.3100,5010.0400,5052.7100,4862.1200,0";'
+    )
+    quotes = parse_global_indices(raw)
+    assert [quote.symbol for quote in quotes] == ["N225", "KOSPI"]
+    nikkei = quotes[0]
+    assert nikkei.name == "日经225"
+    assert nikkei.exchange == "JP"
+    assert nikkei.last_price == 58229.59
+    assert nikkei.change == 31.6
+    assert nikkei.change_pct == 0.05
+    assert nikkei.pre_close == pytest.approx(58197.99)
+    assert nikkei.open == 58229.59
+    assert nikkei.low == 56803.63
+    assert nikkei.timestamp == datetime(2026, 12, 16, 11, 37)
+    assert quotes[1].symbol == "KOSPI"
+    assert quotes[1].exchange == "KR"
+    assert quotes[1].last_price == 5047.04
+
+
+def test_parse_global_indices_ignores_empty_and_unknown():
+    raw = (
+        'var hq_str_b_NKY="";\n'
+        'var hq_str_int_dji="道琼斯,46247.29,299.97,0.65";'
+    )
+    assert parse_global_indices(raw) == []

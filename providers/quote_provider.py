@@ -40,6 +40,15 @@ INDEX_DEFS = [
 INDEX_SECIDS = [item[0] for item in INDEX_DEFS]
 INDEX_LABELS = {item[0]: item[2] for item in INDEX_DEFS}
 
+# 环球指数（本地代码, 展示名, 新浪代码, 市场）；A 股行情源不覆盖，只有新浪稳定提供
+GLOBAL_INDEX_DEFS = [
+    ("N225", "日经225", "b_NKY", "JP"),
+    ("KOSPI", "韩国综合", "b_KOSPI", "KR"),
+]
+# 用东财风格 secid（100.N225 / 100.KS11）作为缓存与绘图键，与 A 股指数保持一致
+GLOBAL_INDEX_SECIDS = [f"100.{item[0]}" for item in GLOBAL_INDEX_DEFS]
+ALL_INDEX_SECIDS = INDEX_SECIDS + GLOBAL_INDEX_SECIDS
+
 
 def normalize_code(code: str) -> Optional[str]:
     """接受 600519 / sh600519 / 600519.SH / 00700 / hk00700 等形式。

@@ -17,6 +17,11 @@ data/cache/
 *.db
 *.log
 
+# 密钥与凭据（moomoo 私钥等一律不入库）
+*.pem
+*.key
+settings.json
+
 # 编辑器
 .idea/
 .vscode/

@@ -47,7 +47,7 @@ from data.models import (
     Quote,
     SectorFlow,
 )
-from providers.quote_provider import INDEX_DEFS
+from providers.quote_provider import ALL_INDEX_SECIDS
 from services.amount_tracker import AmountCompare
 from services.stock_manager import MAX_WATCHLIST
 from services.trading_calendar import TradingCalendar, quote_status
@@ -56,7 +56,7 @@ from utils.formatting import fmt_amount, fmt_pct, status_text
 WINDOW_MIN_WIDTH = 1020
 TOP_BAR_HEIGHT = 28
 # 卡片密度对应的最小窗口高度，保证 3 行/2 行卡片完整显示，不依赖用户此前保存的旧高度
-DENSITY_MIN_HEIGHT = {"compact": 326, "standard": 302}
+DENSITY_MIN_HEIGHT = {"compact": 384, "standard": 360}
 
 
 def compute_window_rect(available: QRect, width: int, height: int) -> QRect:
@@ -294,7 +294,7 @@ class FloatingWindow(QWidget):
         layout.setSpacing(1)
 
         self.index_rows: List[IndexRow] = []
-        for _ in INDEX_DEFS:
+        for _ in ALL_INDEX_SECIDS:
             row = IndexRow(self.palette_map)
             self.index_rows.append(row)
             layout.addWidget(row)
@@ -689,7 +689,7 @@ class FloatingWindow(QWidget):
 
     def update_index_trends(self, mapping: Dict[str, IntradaySeries]) -> None:
         self._index_trends.update(mapping or {})
-        for row, (secid, _name, _label) in zip(self.index_rows, INDEX_DEFS):
+        for row, secid in zip(self.index_rows, ALL_INDEX_SECIDS):
             series = self._index_trends.get(secid)
             if series is None or not series.points:
                 continue

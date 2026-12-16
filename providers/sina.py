@@ -26,7 +26,12 @@ from data.models import (
 )
 from providers.base import MarketDataProvider, ProviderError
 from providers.http_client import HttpClient
-from providers.quote_provider import INDEX_DEFS, exchange_of, normalize_code
+from providers.quote_provider import (
+    GLOBAL_INDEX_DEFS,
+    INDEX_DEFS,
+    exchange_of,
+    normalize_code,
+)
 from utils.formatting import to_float
 from utils.logger import get_logger
 
@@ -172,6 +177,69 @@ def parse_sina_quotes(raw_text: str) -> List[Quote]:
                 timestamp=_stamp(parts[30], parts[31]),
                 source=SOURCE,
                 data_status=DataStatus.LIVE if last_price is not None else DataStatus.UNAVAILABLE,
+            )
+        )
+    return quotes
+
+
+# 环球指数：新浪代码 -> (本地代码, 展示名, 市场) 见 quote_provider.GLOBAL_INDEX_DEFS
+
+
+def parse_global_indices(raw_text: str) -> List[Quote]:
+    """解析新浪环球指数（b_NKY / b_KOSPI）。
+
+    字段：名称,点位,涨跌额,涨跌幅,12小时时间,当地时间,日期,北京时间,参考价,昨收,今开,最低,状态。
+    昨收用“点位 - 涨跌额”换算，避免字段含义随品种变化。
+    """
+    quotes: List[Quote] = []
+    by_code = {item[2]: item for item in GLOBAL_INDEX_DEFS}
+    for line in str(raw_text or "").splitlines():
+        if "hq_str_" not in line or "=" not in line:
+            continue
+        name_part, payload = line.split("=", 1)
+        code = name_part.split("hq_str_")[-1].strip()
+        definition = by_code.get(code)
+        if definition is None:
+            continue
+        text = payload.strip().strip(';').strip('"')
+        parts = text.split(",")
+        if len(parts) < 8:
+            continue
+        last_price = to_float(parts[1])
+        change = to_float(parts[2])
+        change_pct = to_float(parts[3])
+        if last_price is None or last_price <= 0:
+            continue
+        pre_close = None
+        if change is not None:
+            pre_close = last_price - change
+        stamp = None
+        try:
+            stamp = datetime.strptime(
+                f"{parts[6].strip()} {parts[7].strip()}", "%Y-%m-%d %H:%M:%S"
+            )
+        except (ValueError, IndexError):
+            stamp = None
+        symbol, display_name, _, exchange = definition
+        quotes.append(
+            Quote(
+                symbol=symbol,
+                # 左栏宽度有限，使用短名称（日经225 / 韩国综合），完整名称放 tooltip
+                name=display_name,
+                exchange=exchange,
+                last_price=last_price,
+                pre_close=pre_close,
+                open=to_float(parts[10]) if len(parts) > 10 else None,
+                high=None,
+                low=to_float(parts[11]) if len(parts) > 11 else None,
+                change=change,
+                change_pct=change_pct,
+                volume=None,
+                amount=None,
+                timestamp=stamp,
+                source=SOURCE,
+                data_status=DataStatus.LIVE,
+                amount_label="",
             )
         )
     return quotes
@@ -403,6 +471,25 @@ class SinaProvider(MarketDataProvider):
             ordered.append(quote)
         if not ordered:
             raise ProviderError("新浪指数行情为空")
+        return ordered
+
+    def get_global_indices(self) -> List[Quote]:
+        """环球指数：日经225 与韩国综合（新浪 b_NKY / b_KOSPI）。"""
+        codes = [item[2] for item in GLOBAL_INDEX_DEFS]
+        text = self.client.get_text(
+            SINA_QUOTE_URL + ",".join(codes), referer=SINA_REFERER, encoding="gbk"
+        )
+        by_symbol = {quote.symbol: quote for quote in parse_global_indices(text)}
+        ordered: List[Quote] = []
+        for symbol, display_name, _, _ in GLOBAL_INDEX_DEFS:
+            quote = by_symbol.get(symbol)
+            if quote is None:
+                continue
+            if not quote.name:
+                quote.name = display_name
+            ordered.append(quote)
+        if not ordered:
+            raise ProviderError("新浪环球指数为空")
         return ordered
 
     def get_stock_quotes(self, codes: List[str]) -> Dict[str, Quote]:
